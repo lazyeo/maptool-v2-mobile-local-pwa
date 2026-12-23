@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Zone Planner</string>
+    <string name="title_activity_main">Zone Planner</string>
+    <string name="package_name">nz.all2h.zoneplanner</string>
+    <string name="custom_url_scheme">nz.all2h.zoneplanner</string>
+</resources>

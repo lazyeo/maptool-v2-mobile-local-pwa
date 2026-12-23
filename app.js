@@ -13,6 +13,7 @@
   const STORAGE_KEY = 'nz-zone-planner-v2';
   const DEFAULT_ZONES_URL = './default-zones.json';
   const ROLLESTON_CENTER = [-43.591, 172.379];
+  const nativeBridge = window.ZonePlannerNative || null;
 
   // ════════════════════════════════════════════════
   //  STATE
@@ -93,6 +94,13 @@
     el.textContent = message;
     container.appendChild(el);
     setTimeout(() => { if (el.parentNode) el.remove(); }, 3000);
+  }
+
+  function getExportFilename() {
+    if (nativeBridge?.getExportFilename) {
+      return nativeBridge.getExportFilename(new Date());
+    }
+    return 'zone-planner-' + new Date().toISOString().slice(0, 10) + '.json';
   }
 
   // ════════════════════════════════════════════════
@@ -1509,19 +1517,81 @@
   // ════════════════════════════════════════════════
   //  EXPORT / IMPORT
   // ════════════════════════════════════════════════
-  function exportZones() {
+  async function exportZones() {
     const data = JSON.stringify({ zones, version: 2 }, null, 2);
+    const filename = getExportFilename();
+
+    if (nativeBridge?.isNativeApp?.()) {
+      try {
+        await nativeBridge.exportJsonFile({
+          filename,
+          content: data,
+          mimeType: 'application/json'
+        });
+        toast('Zones exported', 'success');
+        return;
+      } catch (error) {
+        console.warn('Native export failed, falling back to browser download', error);
+      }
+    }
+
     const blob = new Blob([data], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'zone-planner-' + new Date().toISOString().slice(0, 10) + '.json';
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
     toast('Zones exported', 'success');
   }
 
-  function importZones() {
+  function applyImportedZonesPayload(data) {
+    if (!data?.zones || !Array.isArray(data.zones)) {
+      toast('Invalid file format', 'error');
+      return false;
+    }
+
+    let added = 0;
+    data.zones.forEach(z => {
+      if (!zones.find(existing => existing.id === z.id)) {
+        // Ensure notes + points fields exist for compatibility
+        if (!z.notes) z.notes = '';
+        if (!z.points) z.points = [];
+        zones.push(z);
+        addZoneToMap(z);
+        added++;
+      }
+    });
+
+    saveState();
+    renderZoneLists();
+    toast(`Imported ${added} zone(s)`, 'success');
+    return true;
+  }
+
+  function applyImportedZonesText(rawText) {
+    try {
+      const data = JSON.parse(rawText);
+      return applyImportedZonesPayload(data);
+    } catch (err) {
+      toast('Failed to parse JSON file', 'error');
+      return false;
+    }
+  }
+
+  async function importZones() {
+    if (nativeBridge?.isNativeApp?.()) {
+      try {
+        const file = await nativeBridge.pickImportJson();
+        if (file?.text) {
+          applyImportedZonesText(file.text);
+          return;
+        }
+      } catch (error) {
+        console.warn('Native import failed, falling back to browser file picker', error);
+      }
+    }
+
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json';
@@ -1530,29 +1600,7 @@
       if (!file) return;
       const reader = new FileReader();
       reader.onload = function (ev) {
-        try {
-          const data = JSON.parse(ev.target.result);
-          if (data.zones && Array.isArray(data.zones)) {
-            let added = 0;
-            data.zones.forEach(z => {
-              if (!zones.find(existing => existing.id === z.id)) {
-                // Ensure notes + points fields exist for compatibility
-                if (!z.notes) z.notes = '';
-                if (!z.points) z.points = [];
-                zones.push(z);
-                addZoneToMap(z);
-                added++;
-              }
-            });
-            saveState();
-            renderZoneLists();
-            toast(`Imported ${added} zone(s)`, 'success');
-          } else {
-            toast('Invalid file format', 'error');
-          }
-        } catch (err) {
-          toast('Failed to parse JSON file', 'error');
-        }
+        applyImportedZonesText(ev.target.result);
       };
       reader.readAsText(file);
     };
@@ -1701,16 +1749,18 @@
     });
   }
 
-  document.getElementById('sidebar-close').addEventListener('click', function () {
-    sidebar.classList.remove('open');
-    setTimeout(() => map.invalidateSize(), 350);
-  });
+  document.getElementById('sidebar-close').addEventListener('click', closeSidebar);
 
   // Helper: open/close drawer and sync body class (so FABs can hide)
   function setDrawerOpen(open) {
     if (!drawer) return;
     drawer.classList.toggle('open', open);
     document.body.classList.toggle('drawer-open', open);
+  }
+
+  function closeSidebar() {
+    sidebar.classList.remove('open');
+    setTimeout(() => map.invalidateSize(), 350);
   }
   function toggleDrawer() {
     setDrawerOpen(!drawer.classList.contains('open'));
@@ -1797,6 +1847,34 @@
     });
   }
 
+  function closeTopTransientSurface() {
+    if (document.getElementById('camera-overlay').classList.contains('active')) {
+      closeCamera();
+      return true;
+    }
+    if (confirmOverlay.classList.contains('active')) {
+      closeConfirmDialog();
+      return true;
+    }
+    if (editSheetOverlay.classList.contains('active')) {
+      closeEditSheet();
+      return true;
+    }
+    if (drawer?.classList.contains('open')) {
+      setDrawerOpen(false);
+      return true;
+    }
+    if (sidebar?.classList.contains('open')) {
+      closeSidebar();
+      return true;
+    }
+    if (isDrawing) {
+      stopDrawing();
+      return true;
+    }
+    return false;
+  }
+
   // ════════════════════════════════════════════════
   //  CAMERA OCR
   // ════════════════════════════════════════════════
@@ -1820,6 +1898,12 @@
     // Reset viewfinder visibility in case it was hidden by a previous failure
     document.getElementById('camera-viewfinder').style.display = '';
     document.getElementById('btn-capture').style.display = '';
+    if (nativeBridge?.isNativeApp?.()) {
+      document.getElementById('camera-viewfinder').style.display = 'none';
+      document.getElementById('camera-hint').textContent = 'Use camera or gallery to scan an address image';
+    } else {
+      document.getElementById('camera-hint').textContent = 'Point camera at a letterbox, street sign, or address label';
+    }
     startCameraStream();
   }
 
@@ -1843,6 +1927,9 @@
   }
 
   async function startCameraStream() {
+    if (nativeBridge?.isNativeApp?.()) {
+      return;
+    }
     const video = document.getElementById('camera-video');
     try {
       cameraStream = await navigator.mediaDevices.getUserMedia({
@@ -1992,7 +2079,20 @@
   document.getElementById('btn-camera').addEventListener('click', openCamera);
   document.getElementById('camera-close').addEventListener('click', closeCamera);
 
-  document.getElementById('btn-capture').addEventListener('click', function () {
+  document.getElementById('btn-capture').addEventListener('click', async function () {
+    if (nativeBridge?.isNativeApp?.()) {
+      try {
+        const imageSource = await nativeBridge.pickImageForOCR({ source: 'camera' });
+        if (imageSource) {
+          await captureAndOCR(imageSource);
+        }
+      } catch (error) {
+        console.error('Native camera capture failed:', error);
+        toast('Camera capture failed. Try gallery instead.', 'error');
+      }
+      return;
+    }
+
     const video = document.getElementById('camera-video');
     const canvas = document.getElementById('camera-canvas');
     canvas.width = video.videoWidth || 640;
@@ -2002,9 +2102,27 @@
     captureAndOCR(canvas);
   });
 
+  document.getElementById('btn-gallery-label').addEventListener('click', async function (e) {
+    if (!nativeBridge?.isNativeApp?.()) {
+      return;
+    }
+
+    e.preventDefault();
+    try {
+      const imageSource = await nativeBridge.pickImageForOCR({ source: 'photos' });
+      if (imageSource) {
+        await captureAndOCR(imageSource);
+      }
+    } catch (error) {
+      console.error('Native gallery pick failed:', error);
+      toast('Gallery import failed. Please try again.', 'error');
+    }
+  });
+
   document.getElementById('btn-gallery').addEventListener('change', function (e) {
     const file = e.target.files[0];
     if (file) captureAndOCR(file);
+    e.target.value = '';
   });
 
   // ════════════════════════════════════════════════
@@ -2024,6 +2142,23 @@
   //  INIT
   // ════════════════════════════════════════════════
   async function initApp() {
+    if (nativeBridge?.setStatusBarStyle) {
+      nativeBridge.setStatusBarStyle().catch(err => console.warn('Status bar setup failed:', err));
+    }
+
+    if (nativeBridge?.registerBackHandler) {
+      nativeBridge.registerBackHandler(async () => {
+        if (closeTopTransientSurface()) {
+          return;
+        }
+        if (window.history.length > 1) {
+          window.history.back();
+          return;
+        }
+        await nativeBridge.exitApp?.();
+      });
+    }
+
     loadAddressDB();
     const hasState = loadState();
 

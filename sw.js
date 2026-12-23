@@ -3,6 +3,7 @@ const APP_SHELL = [
   './',
   './index.html',
   './app.js',
+  './native-bridge.js',
   './style.css',
   './manifest.json',
   './default-zones.json',
