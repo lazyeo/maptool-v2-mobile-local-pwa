@@ -583,9 +583,17 @@ button {
 #sidebar-footer {
   padding: 14px 18px;
   border-top: 1px solid var(--border-light);
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   background: linear-gradient(180deg, rgba(252,247,240,0.96) 0%, rgba(248,241,233,0.98) 100%);
+}
+
+#sidebar-footer .btn {
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  white-space: nowrap;
 }
 
 /* ─── Buttons ─── */
