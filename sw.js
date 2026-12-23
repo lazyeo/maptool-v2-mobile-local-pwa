@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zone-planner-v3';
+const CACHE_NAME = 'zone-planner-v4';
 const APP_SHELL = [
   './',
   './index.html',
